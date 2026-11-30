@@ -36,7 +36,6 @@ type DirectMessage = {
 
 const getPracNumber = (obj: any): string => { return obj?.prac_number || obj?.practice_number || '' }
 
-// helper to determine if DM is read from DB
 const isDMReadFromDB = (m: DirectMessage, fallbackReadIds?: Set<string>) => {
   if (m.is_read === true) return true
   if ((m as any).read === true) return true
@@ -140,7 +139,6 @@ function MessageBoardInline({ messages, theme, setToast, currentProfile, activeU
         }
         let { error, data } = await supabase.from('direct_messages').insert(payload).select().single()
         if (error) {
-          // fallback if is_read/read columns don't exist yet
           const fallback: any = { ...payload }
           delete fallback.is_read
           delete fallback.read
@@ -379,7 +377,6 @@ export default function Page() {
     return () => { clearInterval(intervalId); document.removeEventListener('visibilitychange', handleVisibility) }
   }, [isLoggedIn])
 
-  // --- AUTO LOGOUT AFTER 5 MIN IDLE ---
   const handleLogout = () => {
     localStorage.removeItem('isLoggedIn')
     localStorage.removeItem('solv_username')
@@ -445,7 +442,6 @@ export default function Page() {
   useEffect(() => { if (!isLocked) return; const t = setInterval(() => setCountdown(c => { if (c <= 1) { setIsLocked(false); setFailedAttempts(0); return 0 } return c - 1 }), 1000); return () => clearInterval(t) }, [isLocked])
   useEffect(() => { if (toast) { const t = setTimeout(() => setToast(''), 3000); return () => clearTimeout(t) } }, [toast])
 
-  // Board read (localStorage)
   useEffect(() => {
     if (tab === 'messages' && !dmTarget && messages.length > 0) {
       const unread = messages.filter(m => !readIds.has(m.id))
@@ -458,31 +454,20 @@ export default function Page() {
     }
   }, [tab, messages, dmTarget])
 
-  // DM read SYNCED TO direct_messages table
   useEffect(() => {
     if (tab !== 'messages' || !dmTarget || !currentProfile) return
     const unreadDMs = directMessages.filter(m => m.receiver_id === currentProfile.id && m.sender_id === dmTarget.profile_id && !isDMReadFromDB(m, dmReadIds))
     if (unreadDMs.length === 0) return
-
     const markRead = async () => {
       const ids = unreadDMs.map(m => m.id)
       const now = new Date().toISOString()
-      
-      // 1. Optimistic local update + localStorage
       setDmReadIds(prev => { const next = new Set(prev); ids.forEach(id => next.add(id)); return next })
       setDirectMessages(prev => prev.map(m => ids.includes(m.id) ? { ...m, is_read: true, read: true, read_at: now } : m))
-
-      // 2. Sync to Supabase direct_messages table
-      try {
-        // Try with all possible columns
-        await supabase.from('direct_messages').update({ is_read: true, read: true, read_at: now } as any).in('id', ids)
-      } catch {}
-      // Fallbacks for schema variations
+      try { await supabase.from('direct_messages').update({ is_read: true, read: true, read_at: now } as any).in('id', ids) } catch {}
       try { await supabase.from('direct_messages').update({ is_read: true } as any).in('id', ids) } catch {}
       try { await supabase.from('direct_messages').update({ read: true } as any).in('id', ids) } catch {}
       try { await supabase.from('direct_messages').update({ read_at: now } as any).in('id', ids) } catch {}
     }
-
     const t = setTimeout(markRead, 800)
     return () => clearTimeout(t)
   }, [tab, dmTarget, directMessages, currentProfile])
@@ -547,7 +532,6 @@ export default function Page() {
     (p.practice_name + ' ' + getPracNumber(p) + ' ' + (p.contact_person || '') + ' ' + (p.phone || '') + ' ' + (p.email || '') + ' ' + (p.product || '')).toLowerCase().includes(search.toLowerCase())
   ), [practices, search])
 
-  // FIXED: notifier synced to direct_messages table
   const unreadMessages = useMemo(() => {
     const boardUnread = messages.filter((m) => !readIds.has(m.id)).length
     const dmUnread = directMessages.filter(d => d.receiver_id === currentProfile?.id && !isDMReadFromDB(d, dmReadIds)).length
@@ -605,7 +589,8 @@ export default function Page() {
 
   async function saveAppt() {
     if (!aForm.title || !aForm.date) { setToast('Title + Date required'); return }
-    if (editingAppt) { const { error, data } = await supabase.from('appointments').update(aForm).eq('id', editingAppt.id).select().single(); if (error) { setToast(error.message); return } setAppointments((prev) => prev.map((x) => (x.id === editingAppt.id ? (data as any) : x))) } else { const { error, data } = await supabase.from('appointments').insert(aForm).select().single(); if (error) { setToast(error.message); return } setAppointments((prev) => [...prev, data as any]) }
+    // === FIX: allow multiple per day - no unique date check, always insert/update ===
+    if (editingAppt) { const { error, data } = await supabase.from('appointments').update(aForm).eq('id', editingAppt.id).select().single(); if (error) { setToast(error.message); return } setAppointments((prev) => prev.map((x) => (x.id === editingAppt.id ? (data as any) : x))) } else { const { error, data } = await supabase.from('appointments').insert(aForm).select().single(); if (error) { setToast(error.message); return } setAppointments((prev) => [...prev, data as any].sort((a,b)=> (a.date+a.start_time).localeCompare(b.date+b.start_time))) }
     setShowAppt(false); setShowDetailAppt(null); setToast('Appointment saved')
   }
 
@@ -626,6 +611,18 @@ export default function Page() {
     if (id === currentProfile?.id) { setToast('Cannot delete yourself'); return }
     const { error } = await supabase.from('profiles').delete().eq('id', id)
     if (error) { setToast(error.message); return } setProfiles(prev => prev.filter(p => p.id !== id)); setToast('Profile deleted')
+  }
+
+  // === FIXED CALENDAR HANDLERS: allow multiple entries per day by clicking ===
+  const handleCalDateSelect = (dateStr: string) => {
+    setSelectedCalDate(dateStr)
+  }
+  const handleCalNewAppt = (dateStr: string) => {
+    // Always open a fresh form for that date, even if appointments already exist
+    setSelectedCalDate(dateStr)
+    setAForm({ ...EMPTY_APPT, date: normalizeDateStr(dateStr) || dateStr })
+    setEditingAppt(null)
+    setShowAppt(true)
   }
 
   const isDark = theme === 'dark'
@@ -748,7 +745,43 @@ export default function Page() {
         )}
 
         {tab === 'messages' && <MessageBoardInline messages={messages} theme={theme} setToast={setToast} currentProfile={currentProfile} activeUsers={activeUsers} dmTarget={dmTarget} setDmTarget={setDmTarget} directMessages={directMessages} setDirectMessages={setDirectMessages} fetchAll={fetchAll} readIds={readIds} dmReadIds={dmReadIds} setDmReadIds={setDmReadIds} />}
-        {tab === 'calendar' && (<div className="space-y-4"><CalendarGrid calendarDate={calendarDate} setCalendarDate={setCalendarDate} selectedCalDate={selectedCalDate} setSelectedCalDate={setSelectedCalDate} appointments={appointments} theme={theme} onSelectDate={() => {}} onSelectAppt={(a) => setShowDetailAppt(a)} onNewAppt={(dateStr) => { setAForm({ ...EMPTY_APPT, date: dateStr }); setEditingAppt(null); setShowAppt(true) }} />{selectedCalDate && <SelectedDayPanel date={selectedCalDate} appointments={appointments.filter((a) => normalizeDateStr(a.date) === selectedCalDate).sort((a,b)=>a.start_time.localeCompare(b.start_time))} theme={theme} onClose={() => setSelectedCalDate(null)} onSelect={(a) => setShowDetailAppt(a)} />}<UpcomingAppointments appointments={appointments} theme={theme} onSelect={(a) => setShowDetailAppt(a)} /></div>)}
+        
+        {tab === 'calendar' && (
+          <div className="space-y-4">
+            <CalendarGrid 
+              calendarDate={calendarDate} 
+              setCalendarDate={setCalendarDate} 
+              selectedCalDate={selectedCalDate} 
+              setSelectedCalDate={setSelectedCalDate} 
+              appointments={appointments} 
+              theme={theme} 
+              onSelectDate={handleCalDateSelect}
+              onSelectAppt={(a) => setShowDetailAppt(a)} 
+              onNewAppt={handleCalNewAppt}
+            />
+            {selectedCalDate && (
+              <div className="space-y-2">
+                <SelectedDayPanel 
+                  date={selectedCalDate} 
+                  appointments={appointments.filter((a) => normalizeDateStr(a.date) === selectedCalDate).sort((a,b)=>a.start_time.localeCompare(b.start_time))} 
+                  theme={theme} 
+                  onClose={() => setSelectedCalDate(null)} 
+                  onSelect={(a) => setShowDetailAppt(a)} 
+                />
+                <div className="flex justify-end">
+                  <button 
+                    onClick={() => handleCalNewAppt(selectedCalDate)} 
+                    className="h-10 px-5 rounded-full bg-gradient-to-r from-blue-600 to-sky-500 text-white text-sm font-bold shadow"
+                  >
+                    + Add another for {selectedCalDate}
+                  </button>
+                </div>
+              </div>
+            )}
+            <UpcomingAppointments appointments={appointments} theme={theme} onSelect={(a) => setShowDetailAppt(a)} />
+          </div>
+        )}
+
         {tab === 'kpi' && <KpiDashboard practices={practices} logs={logs} appointments={appointments} messages={messages} unreadMessages={unreadMessages} theme={theme} />}
         {tab === 'profile' && (<div className="space-y-4 sm:space-y-6"><div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4"><div className={`rounded-2xl border p-4 sm:p-5 shadow ${bgCard}`}><h3 className={`font-bold text-xs uppercase tracking-widest mb-3 flex items-center gap-2 ${textMuted}`}><span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" /> You</h3><div className="flex items-center gap-3"><div className="w-12 h-12 rounded-full bg-gradient-to-br from-blue-600 to-sky-500 text-white flex items-center justify-center font-black text-lg">{(currentProfile?.username || '?')[0].toUpperCase()}</div><div><div className="font-bold text-sm">{currentProfile?.username}</div><div className={`text-xs ${textMuted}`}>ID: {currentProfile?.id.slice(0,8)}... (private)</div></div></div></div><div className={`rounded-2xl border p-4 sm:p-5 shadow ${bgCard}`}><h3 className={`font-bold text-xs uppercase tracking-widest mb-2 ${textMuted}`}>Active Sessions</h3><div className="text-3xl font-black">{activeUsers.length}</div><div className={`text-xs ${textMuted}`}>{activeUsers.filter(u => u.profile_id !== currentProfile?.id).length} other online</div></div><div className={`rounded-2xl border p-4 sm:p-5 shadow ${bgCard}`}><h4 className={`font-bold text-xs uppercase tracking-widest mb-3 ${textMuted}`}>Other Online - Click to DM</h4><div className="space-y-2 max-h-32 overflow-y-auto">{activeUsers.filter(u => u.profile_id !== currentProfile?.id).map(u => (<div key={u.profile_id} className={`p-2.5 rounded-xl border flex justify-between items-center text-sm ${bgSubtle}`}><div className="flex items-center gap-2 truncate"><span className="w-2 h-2 rounded-full bg-emerald-500" />{u.username}</div><button onClick={() => { setDmTarget(u); setTab('messages') }} className="h-7 px-3 rounded-full bg-blue-600 text-white text-xs font-bold">DM Private</button></div>))}{activeUsers.filter(u => u.profile_id !== currentProfile?.id).length === 0 && <div className={`text-xs p-2 rounded-xl text-center ${bgSubtle} ${textMuted}`}>No other users online</div>}</div></div></div><div className={`rounded-2xl border p-4 sm:p-5 shadow ${bgCard}`}><h3 className="font-black text-sm mb-4">{editingProfile ? `Edit: ${editingProfile.username}` : '+ New Profile'}</h3><div className="flex flex-col sm:flex-row gap-3"><input value={pUsername} onChange={e => setPUsername(e.target.value)} placeholder="Username" className={`flex-1 h-11 rounded-xl border px-4 text-sm ${bgInput}`} /><input value={pPassword} onChange={e => setPPassword(e.target.value)} placeholder="Password" type="text" className={`flex-1 h-11 rounded-xl border px-4 text-sm ${bgInput}`} /><div className="flex gap-2"><button onClick={saveProfile} className="h-11 px-6 rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-sm font-bold">{editingProfile ? 'Update' : 'Create'}</button>{editingProfile && <button onClick={()=>{ setEditingProfile(null); setPUsername(''); setPPassword(''); }} className={`h-11 px-4 rounded-xl border text-sm font-bold ${bgChip}`}>Cancel</button>}</div></div></div><div className={`rounded-2xl border shadow overflow-hidden ${bgCard}`}><div className={`p-4 border-b font-bold text-sm flex justify-between ${isDark ? 'border-slate-800' : 'border-blue-100'}`}><span>All Profiles ({profiles.length})</span><button onClick={()=>fetchAll(true)} className={`text-xs ${textMuted}`}>↻ Refresh</button></div><div className="divide-y divide-slate-100 dark:divide-slate-800">{profiles.map(pr => (<div key={pr.id} className="p-3 sm:p-4 flex items-center gap-3"><div className="w-8 h-8 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center text-xs font-black shrink-0">{pr.username[0]?.toUpperCase()}</div><div className="min-w-0 flex-1"><div className="font-bold text-sm truncate flex items-center gap-2">{pr.username} {pr.id === currentProfile?.id && <span className="text- px-1.5 py-0.5 rounded-full bg-blue-600 text-white">YOU</span>}</div><div className={`text-xs truncate ${textMuted}`}>{pr.id} • {pr.created_at ? new Date(pr.created_at).toLocaleDateString() : ''}</div></div><div className="flex gap-1.5 shrink-0"><button onClick={()=>{ setEditingProfile(pr); setPUsername(pr.username); setPPassword(pr.password_hash); }} className={`h-8 px-3 rounded-full border text-xs font-bold ${bgChip}`}>Edit</button><button disabled={pr.id === currentProfile?.id} onClick={()=>{ if(confirm(`Delete ${pr.username}?`)) deleteProfile(pr.id) }} className="h-8 px-3 rounded-full bg-red-50 text-red-600 border border-red-100 text-xs font-bold disabled:opacity-40">Delete</button></div></div>))}{profiles.length === 0 && <div className={`p-8 text-center text-sm ${textMuted}`}>No profiles yet. Create one above.</div>}</div></div></div>)}
       </main>
