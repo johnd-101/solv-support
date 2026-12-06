@@ -1,4 +1,5 @@
 'use client'
+
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { supabase } from '@/lib/supabaseClient'
 import { Practice, LogRow, Appointment, Message, Theme } from '@/lib/types'
@@ -16,7 +17,7 @@ import { KpiDashboard } from '@/components/kpi/KpiDashboard'
 import { SelectedDayPanel } from '@/components/calendar/SelectedDayPanel'
 import { UpcomingAppointments } from '@/components/calendar/UpcomingAppointments'
 
-type Tab = 'logs' | 'practices' | 'messages' | 'calendar' | 'kpi' | 'profile'
+type Tab = 'logs' | 'practices' | 'messages' | 'calendar' | 'kpi' | 'profile' | 'todo'
 type Profile = { id: string; username: string; password_hash: string; created_at?: string }
 type ActiveUser = { profile_id: string; username: string; online_at: string }
 type ViewMode = 'grid' | 'list'
@@ -32,6 +33,24 @@ type DirectMessage = {
   is_read?: boolean;
   read?: boolean;
   read_at?: string | null;
+}
+type Todo = {
+  id: string
+  title: string
+  description?: string
+  status: 'Open' | 'Done'
+  priority: 'Low' | 'Medium' | 'High'
+  due_date?: string
+  profile_id?: string
+  created_at?: string
+}
+
+const EMPTY_TODO: Omit<Todo, 'id'> = {
+  title: '',
+  description: '',
+  status: 'Open',
+  priority: 'Medium',
+  due_date: '',
 }
 
 const getPracNumber = (obj: any): string => { return obj?.prac_number || obj?.practice_number || '' }
@@ -300,10 +319,12 @@ export default function Page() {
   const [dmTarget, setDmTarget] = useState<ActiveUser | null>(null)
   const [loading, setLoading] = useState(true)
   const [lastRefresh, setLastRefresh] = useState<Date | null>(null)
+  const [todos, setTodos] = useState<Todo[]>([])
 
   const [tab, setTab] = useState<Tab>('logs')
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<'All' | 'Open' | 'In Progress' | 'Closed'>('All')
+  const [todoFilter, setTodoFilter] = useState<'All' | 'Open' | 'Done'>('All')
   const [toast, setToast] = useState('')
   const [logoError, setLogoError] = useState(false)
   const [readIds, setReadIds] = useState<Set<string>>(new Set())
@@ -311,6 +332,7 @@ export default function Page() {
 
   const [logsView, setLogsView] = useState<ViewMode>('grid')
   const [practicesView, setPracticesView] = useState<ViewMode>('grid')
+  const [todoView, setTodoView] = useState<ViewMode>('list')
 
   const [showPractice, setShowPractice] = useState(false)
   const [editingPractice, setEditingPractice] = useState<Practice | null>(null)
@@ -333,6 +355,10 @@ export default function Page() {
   const [pPassword, setPPassword] = useState('')
   const [editingProfile, setEditingProfile] = useState<Profile | null>(null)
 
+  const [showTodo, setShowTodo] = useState(false)
+  const [editingTodo, setEditingTodo] = useState<Todo | null>(null)
+  const [tForm, setTForm] = useState<any>(EMPTY_TODO)
+
   const [currentProfile, setCurrentProfile] = useState<Profile | null>(null)
   const [activeUsers, setActiveUsers] = useState<ActiveUser[]>([])
   const idleTimerRef = useRef<NodeJS.Timeout | null>(null)
@@ -346,6 +372,8 @@ export default function Page() {
     const savedPracView = localStorage.getItem('solv_practices_view') as ViewMode
     if (savedLogsView) setLogsView(savedLogsView)
     if (savedPracView) setPracticesView(savedPracView)
+    const savedTodoView = localStorage.getItem('solv_todo_view') as ViewMode
+    if (savedTodoView) setTodoView(savedTodoView)
     setIsLoggedIn(localStorage.getItem('isLoggedIn') === 'true')
     const savedUser = localStorage.getItem('solv_username')
     const savedProfileId = localStorage.getItem('solv_profile_id')
@@ -368,6 +396,7 @@ export default function Page() {
 
   useEffect(() => { localStorage.setItem('solv_logs_view', logsView) }, [logsView])
   useEffect(() => { localStorage.setItem('solv_practices_view', practicesView) }, [practicesView])
+  useEffect(() => { localStorage.setItem('solv_todo_view', todoView) }, [todoView])
 
   useEffect(() => {
     if (!isLoggedIn) return
@@ -480,13 +509,14 @@ export default function Page() {
         ? supabase.from('direct_messages').select('*').or(`sender_id.eq.${savedProfileId},receiver_id.eq.${savedProfileId}`).order('created_at', { ascending: false }).limit(200)
         : supabase.from('direct_messages').select('*').eq('sender_id', '___no_user___').limit(0)
 
-      const [p, l, a, m, prof, dm] = await Promise.all([
+      const [p, l, a, m, prof, dm, td] = await Promise.all([
         supabase.from('practices').select('*').order('created_at', { ascending: false }),
         supabase.from('logs').select('*').order('created_at', { ascending: false }),
         supabase.from('appointments').select('*').order('date', { ascending: true }),
         supabase.from('messages').select('*').order('created_at', { ascending: false }),
         supabase.from('profiles').select('*').order('created_at', { ascending: false }),
         dmQuery,
+        supabase.from('todos').select('*').order('created_at', { ascending: false }),
       ])
       if (p.data) setPractices(p.data as any)
       if (l.data) setLogs(l.data as any)
@@ -494,6 +524,10 @@ export default function Page() {
       if (m.data) setMessages(m.data as any)
       if (prof.data) setProfiles(prof.data as any)
       if (dm.data) setDirectMessages(dm.data.reverse() as any)
+      if (td.data) setTodos(td.data as any)
+      else if (td.error && td.error.message.includes('does not exist')) {
+        // table not created yet - keep empty
+      }
       setLastRefresh(new Date())
     } finally { if (!silent) setLoading(false) }
   }
@@ -531,6 +565,13 @@ export default function Page() {
   const filteredPractices = useMemo(() => practices.filter((p) =>
     (p.practice_name + ' ' + getPracNumber(p) + ' ' + (p.contact_person || '') + ' ' + (p.phone || '') + ' ' + (p.email || '') + ' ' + (p.product || '')).toLowerCase().includes(search.toLowerCase())
   ), [practices, search])
+
+  const filteredTodos = useMemo(() => {
+    let f = todos
+    if (todoFilter !== 'All') f = f.filter(t => t.status === todoFilter)
+    if (search) f = f.filter(t => (t.title + ' ' + (t.description||'') + ' ' + t.priority).toLowerCase().includes(search.toLowerCase()))
+    return f
+  }, [todos, search, todoFilter])
 
   const unreadMessages = useMemo(() => {
     const boardUnread = messages.filter((m) => !readIds.has(m.id)).length
@@ -589,7 +630,6 @@ export default function Page() {
 
   async function saveAppt() {
     if (!aForm.title || !aForm.date) { setToast('Title + Date required'); return }
-    // === FIX: allow multiple per day - no unique date check, always insert/update ===
     if (editingAppt) { const { error, data } = await supabase.from('appointments').update(aForm).eq('id', editingAppt.id).select().single(); if (error) { setToast(error.message); return } setAppointments((prev) => prev.map((x) => (x.id === editingAppt.id ? (data as any) : x))) } else { const { error, data } = await supabase.from('appointments').insert(aForm).select().single(); if (error) { setToast(error.message); return } setAppointments((prev) => [...prev, data as any].sort((a,b)=> (a.date+a.start_time).localeCompare(b.date+b.start_time))) }
     setShowAppt(false); setShowDetailAppt(null); setToast('Appointment saved')
   }
@@ -613,12 +653,48 @@ export default function Page() {
     if (error) { setToast(error.message); return } setProfiles(prev => prev.filter(p => p.id !== id)); setToast('Profile deleted')
   }
 
-  // === FIXED CALENDAR HANDLERS: allow multiple entries per day by clicking ===
+  // === TODO LOGIC ===
+  async function saveTodo() {
+    if (!tForm.title) { setToast('Title required'); return }
+    const payload = {
+      title: tForm.title.trim(),
+      description: tForm.description || '',
+      status: tForm.status || 'Open',
+      priority: tForm.priority || 'Medium',
+      due_date: tForm.due_date || null,
+      profile_id: currentProfile?.id || null,
+    }
+    if (editingTodo) {
+      const { error, data } = await supabase.from('todos').update(payload).eq('id', editingTodo.id).select().single()
+      if (error) { setToast(error.message); return }
+      setTodos(prev => prev.map(x => x.id === editingTodo.id ? data as any : x))
+    } else {
+      const { error, data } = await supabase.from('todos').insert(payload).select().single()
+      if (error) { setToast(error.message); return }
+      setTodos(prev => [data as any, ...prev])
+    }
+    setShowTodo(false); setEditingTodo(null); setTForm(EMPTY_TODO); setToast('Do-it saved')
+  }
+
+  async function toggleTodoDone(todo: Todo) {
+    const newStatus = todo.status === 'Done' ? 'Open' : 'Done'
+    const { error, data } = await supabase.from('todos').update({ status: newStatus }).eq('id', todo.id).select().single()
+    if (error) { setToast(error.message); return }
+    setTodos(prev => prev.map(x => x.id === todo.id ? data as any : x))
+  }
+
+  async function deleteTodo(id: string) {
+    const { error } = await supabase.from('todos').delete().eq('id', id)
+    if (error) { setToast(error.message); return }
+    setTodos(prev => prev.filter(t => t.id !== id))
+    setToast('Do-it deleted')
+  }
+
+  // FIXED: diary now allows multiple per day
   const handleCalDateSelect = (dateStr: string) => {
     setSelectedCalDate(dateStr)
   }
   const handleCalNewAppt = (dateStr: string) => {
-    // Always open a fresh form for that date, even if appointments already exist
     setSelectedCalDate(dateStr)
     setAForm({ ...EMPTY_APPT, date: normalizeDateStr(dateStr) || dateStr })
     setEditingAppt(null)
@@ -636,7 +712,7 @@ export default function Page() {
   const textSubtle = isDark ? 'text-slate-500' : 'text-slate-400'
   const cardBase = `group relative rounded-2xl border p-4 sm:p-5 shadow-sm backdrop-blur transition-all hover:shadow-md hover:-translate-y-0.5 flex flex-col ${bgCard}`
   const listRowBase = `group relative rounded-xl border px-3 sm:px-4 py-3.5 flex items-center gap-3 sm:gap-4 hover:shadow-sm transition-all cursor-pointer ${bgCard}`
-  const statusColors: Record<string,string> = isDark ? { Open: 'bg-amber-950/60 text-amber-300 border-amber-800', 'In Progress': 'bg-blue-950/60 text-blue-300 border-blue-800', Closed: 'bg-emerald-950/60 text-emerald-300 border-emerald-800' } : { Open: 'bg-amber-50 text-amber-700 border-amber-200', 'In Progress': 'bg-blue-50 text-blue-700 border-blue-200', Closed: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
+  const statusColors: Record<string,string> = isDark ? { Open: 'bg-amber-950/60 text-amber-300 border-amber-800', 'In Progress': 'bg-blue-950/60 text-blue-300 border-blue-800', Closed: 'bg-emerald-950/60 text-emerald-300 border-emerald-800', Done: 'bg-emerald-950/60 text-emerald-300 border-emerald-800' } : { Open: 'bg-amber-50 text-amber-700 border-amber-200', 'In Progress': 'bg-blue-50 text-blue-700 border-blue-200', Closed: 'bg-emerald-50 text-emerald-700 border-emerald-200', Done: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
 
   if (!mounted) return <div className="min-h-screen bg-[#020617]" />
 
@@ -692,6 +768,7 @@ export default function Page() {
           {[
             { k: 'logs', l: 'Logs', i: '📋' },
             { k: 'practices', l: 'Practices', i: '🏥' },
+            { k: 'todo', l: 'Do It', i: '✅', badge: todos.filter(t=>t.status==='Open').length },
             { k: 'messages', l: 'Messages', i: '💬', badge: unreadMessages },
             { k: 'calendar', l: 'Calendar', i: '📅' },
             { k: 'kpi', l: 'KPI', i: '📊' },
@@ -744,6 +821,83 @@ export default function Page() {
           </div>
         )}
 
+        {tab === 'todo' && (
+          <div className="space-y-3 sm:space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <h2 className="text-lg font-black">Do It List</h2>
+                <span className={`text-xs px-2.5 py-1 rounded-full border font-bold ${bgChip}`}>{filteredTodos.filter(t=>t.status==='Open').length} open • {filteredTodos.length} total</span>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <ViewToggle value={todoView} onChange={setTodoView} isDark={isDark} />
+                <div className={`flex gap-1 p-1 rounded-full border ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-blue-100'}`}>
+                  {(['All','Open','Done'] as const).map(s => (
+                    <button key={s} onClick={()=>setTodoFilter(s)} className={`h-9 sm:h-8 px-3 rounded-full text-xs font-bold ${todoFilter===s ? (isDark ? 'bg-white text-slate-900' : 'bg-slate-900 text-white') : (isDark ? 'text-slate-400' : 'text-slate-500')}`}>{s}</button>
+                  ))}
+                </div>
+                <button onClick={()=>{ setTForm(EMPTY_TODO); setEditingTodo(null); setShowTodo(true) }} className="h-10 sm:h-9 px-4 rounded-full bg-gradient-to-r from-blue-600 to-sky-500 text-white text-sm font-bold shadow">+ New Do It</button>
+              </div>
+            </div>
+
+            {loading ? (
+              <div className="space-y-2">{[1,2,3].map(i=><div key={i} className={`h-20 rounded-2xl animate-pulse ${isDark?'bg-slate-800':'bg-white/60'}`} />)}</div>
+            ) : filteredTodos.length === 0 ? (
+              <div className={`rounded-2xl border border-dashed p-10 text-center ${isDark?'border-slate-700 bg-slate-900/50':'bg-white/70 border-blue-200'}`}>
+                <div className="text-3xl">✅</div>
+                <p className={`mt-2 text-sm font-bold ${textMuted}`}>{todoFilter==='Done' ? 'No done tasks' : todoFilter==='Open' ? 'No open tasks - all caught up!' : 'No do-it tasks yet'}</p>
+                <button onClick={()=>{ setTForm(EMPTY_TODO); setEditingTodo(null); setShowTodo(true) }} className="mt-3 text-sm font-bold text-blue-600">Create first task</button>
+              </div>
+            ) : todoView === 'grid' ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+                {filteredTodos.map(t => (
+                  <div key={t.id} className={`${cardBase} ${t.status==='Done' ? 'opacity-60' : ''}`}>
+                    <div className="flex items-start justify-between gap-2 mb-2">
+                      <div className="flex items-center gap-2">
+                        <button onClick={()=>toggleTodoDone(t)} className={`w-6 h-6 rounded-full border-2 flex items-center justify-center text-xs font-bold transition ${t.status==='Done' ? 'bg-emerald-500 border-emerald-500 text-white' : 'border-slate-300 hover:border-blue-500'}`}>
+                          {t.status==='Done' ? '✓' : ''}
+                        </button>
+                        <span className={`text-xs font-black uppercase px-2 py-1 rounded-full border ${t.priority==='High' ? 'bg-red-50 text-red-700 border-red-200' : t.priority==='Low' ? 'bg-slate-50 text-slate-600 border-slate-200' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>{t.priority}</span>
+                      </div>
+                      <span className={`text-xs px-2 py-1 rounded-full border font-bold ${statusColors[t.status] || ''}`}>{t.status}</span>
+                    </div>
+                    <h3 className={`font-bold text-sm leading-tight ${t.status==='Done' ? 'line-through' : ''}`}>{t.title}</h3>
+                    {t.description && <p className={`text-xs mt-1 line-clamp-2 ${textMuted}`}>{t.description}</p>}
+                    <div className="mt-3 flex items-center justify-between">
+                      <span className={`text-xs ${textSubtle}`}>{t.due_date ? `Due ${new Date(t.due_date).toLocaleDateString()}` : 'No due date'}</span>
+                      <div className="flex gap-1">
+                        <button onClick={()=>{ setEditingTodo(t); setTForm(t); setShowTodo(true) }} className={`h-7 px-3 rounded-full border text-xs font-bold ${bgChip}`}>Edit</button>
+                        <button onClick={()=>{ if(confirm('Delete?')) deleteTodo(t.id) }} className="h-7 px-3 rounded-full bg-red-50 text-red-600 border border-red-100 text-xs font-bold">Delete</button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {filteredTodos.map(t => (
+                  <div key={t.id} className={`${listRowBase} ${t.status==='Done' ? 'opacity-60' : ''}`}>
+                    <button onClick={()=>toggleTodoDone(t)} className={`w-7 h-7 rounded-full border-2 flex items-center justify-center text-xs font-black shrink-0 transition ${t.status==='Done' ? 'bg-emerald-500 border-emerald-500 text-white' : isDark ? 'border-slate-600 hover:border-blue-500' : 'border-slate-300 hover:border-blue-500'}`}>
+                      {t.status==='Done' ? '✓' : ''}
+                    </button>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className={`font-bold text-sm truncate ${t.status==='Done' ? 'line-through' : ''}`}>{t.title}</span>
+                        <span className={`text-xs px-1.5 py-0.5 rounded-full border font-bold ${t.priority==='High' ? 'bg-red-50 text-red-700 border-red-200' : t.priority==='Low' ? 'bg-slate-100 text-slate-600' : 'bg-amber-50 text-amber-700'}`}>{t.priority}</span>
+                      </div>
+                      <p className={`text-xs truncate ${textMuted}`}>{t.description || ''} {t.due_date ? `• Due ${new Date(t.due_date).toLocaleDateString()}` : ''}</p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className={`hidden sm:flex text-xs px-2 py-1 rounded-full border font-bold ${statusColors[t.status]}`}>{t.status}</span>
+                      <button onClick={()=>{ setEditingTodo(t); setTForm(t); setShowTodo(true) }} className={`h-8 px-3 rounded-full border text-xs font-bold ${bgChip}`}>Edit</button>
+                      <button onClick={()=>{ if(confirm('Delete?')) deleteTodo(t.id) }} className="h-8 w-8 rounded-full bg-red-50 text-red-600 border border-red-100 flex items-center justify-center">✕</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {tab === 'messages' && <MessageBoardInline messages={messages} theme={theme} setToast={setToast} currentProfile={currentProfile} activeUsers={activeUsers} dmTarget={dmTarget} setDmTarget={setDmTarget} directMessages={directMessages} setDirectMessages={setDirectMessages} fetchAll={fetchAll} readIds={readIds} dmReadIds={dmReadIds} setDmReadIds={setDmReadIds} />}
         
         {tab === 'calendar' && (
@@ -782,7 +936,7 @@ export default function Page() {
           </div>
         )}
 
-        {tab === 'kpi' && <KpiDashboard practices={practices} logs={logs} appointments={appointments} messages={messages} unreadMessages={unreadMessages} theme={theme} />}
+        {tab === 'kpi' && <KpiDashboard practices={practices} logs={logs} appointments={appointments} messages={messages} unreadMessages={unreadMessages} theme={theme} todos={todos} />}
         {tab === 'profile' && (<div className="space-y-4 sm:space-y-6"><div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4"><div className={`rounded-2xl border p-4 sm:p-5 shadow ${bgCard}`}><h3 className={`font-bold text-xs uppercase tracking-widest mb-3 flex items-center gap-2 ${textMuted}`}><span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" /> You</h3><div className="flex items-center gap-3"><div className="w-12 h-12 rounded-full bg-gradient-to-br from-blue-600 to-sky-500 text-white flex items-center justify-center font-black text-lg">{(currentProfile?.username || '?')[0].toUpperCase()}</div><div><div className="font-bold text-sm">{currentProfile?.username}</div><div className={`text-xs ${textMuted}`}>ID: {currentProfile?.id.slice(0,8)}... (private)</div></div></div></div><div className={`rounded-2xl border p-4 sm:p-5 shadow ${bgCard}`}><h3 className={`font-bold text-xs uppercase tracking-widest mb-2 ${textMuted}`}>Active Sessions</h3><div className="text-3xl font-black">{activeUsers.length}</div><div className={`text-xs ${textMuted}`}>{activeUsers.filter(u => u.profile_id !== currentProfile?.id).length} other online</div></div><div className={`rounded-2xl border p-4 sm:p-5 shadow ${bgCard}`}><h4 className={`font-bold text-xs uppercase tracking-widest mb-3 ${textMuted}`}>Other Online - Click to DM</h4><div className="space-y-2 max-h-32 overflow-y-auto">{activeUsers.filter(u => u.profile_id !== currentProfile?.id).map(u => (<div key={u.profile_id} className={`p-2.5 rounded-xl border flex justify-between items-center text-sm ${bgSubtle}`}><div className="flex items-center gap-2 truncate"><span className="w-2 h-2 rounded-full bg-emerald-500" />{u.username}</div><button onClick={() => { setDmTarget(u); setTab('messages') }} className="h-7 px-3 rounded-full bg-blue-600 text-white text-xs font-bold">DM Private</button></div>))}{activeUsers.filter(u => u.profile_id !== currentProfile?.id).length === 0 && <div className={`text-xs p-2 rounded-xl text-center ${bgSubtle} ${textMuted}`}>No other users online</div>}</div></div></div><div className={`rounded-2xl border p-4 sm:p-5 shadow ${bgCard}`}><h3 className="font-black text-sm mb-4">{editingProfile ? `Edit: ${editingProfile.username}` : '+ New Profile'}</h3><div className="flex flex-col sm:flex-row gap-3"><input value={pUsername} onChange={e => setPUsername(e.target.value)} placeholder="Username" className={`flex-1 h-11 rounded-xl border px-4 text-sm ${bgInput}`} /><input value={pPassword} onChange={e => setPPassword(e.target.value)} placeholder="Password" type="text" className={`flex-1 h-11 rounded-xl border px-4 text-sm ${bgInput}`} /><div className="flex gap-2"><button onClick={saveProfile} className="h-11 px-6 rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-sm font-bold">{editingProfile ? 'Update' : 'Create'}</button>{editingProfile && <button onClick={()=>{ setEditingProfile(null); setPUsername(''); setPPassword(''); }} className={`h-11 px-4 rounded-xl border text-sm font-bold ${bgChip}`}>Cancel</button>}</div></div></div><div className={`rounded-2xl border shadow overflow-hidden ${bgCard}`}><div className={`p-4 border-b font-bold text-sm flex justify-between ${isDark ? 'border-slate-800' : 'border-blue-100'}`}><span>All Profiles ({profiles.length})</span><button onClick={()=>fetchAll(true)} className={`text-xs ${textMuted}`}>↻ Refresh</button></div><div className="divide-y divide-slate-100 dark:divide-slate-800">{profiles.map(pr => (<div key={pr.id} className="p-3 sm:p-4 flex items-center gap-3"><div className="w-8 h-8 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center text-xs font-black shrink-0">{pr.username[0]?.toUpperCase()}</div><div className="min-w-0 flex-1"><div className="font-bold text-sm truncate flex items-center gap-2">{pr.username} {pr.id === currentProfile?.id && <span className="text- px-1.5 py-0.5 rounded-full bg-blue-600 text-white">YOU</span>}</div><div className={`text-xs truncate ${textMuted}`}>{pr.id} • {pr.created_at ? new Date(pr.created_at).toLocaleDateString() : ''}</div></div><div className="flex gap-1.5 shrink-0"><button onClick={()=>{ setEditingProfile(pr); setPUsername(pr.username); setPPassword(pr.password_hash); }} className={`h-8 px-3 rounded-full border text-xs font-bold ${bgChip}`}>Edit</button><button disabled={pr.id === currentProfile?.id} onClick={()=>{ if(confirm(`Delete ${pr.username}?`)) deleteProfile(pr.id) }} className="h-8 px-3 rounded-full bg-red-50 text-red-600 border border-red-100 text-xs font-bold disabled:opacity-40">Delete</button></div></div>))}{profiles.length === 0 && <div className={`p-8 text-center text-sm ${textMuted}`}>No profiles yet. Create one above.</div>}</div></div></div>)}
       </main>
 
@@ -792,6 +946,45 @@ export default function Page() {
       <LogForm open={showLog} onClose={() => setShowLog(false)} theme={theme} form={lForm} setForm={setLForm} onSave={saveLog} editing={editingLog} practices={practices} onPracticeSelect={handlePracticeSelectForLog} />
       <AppointmentDetail appointment={showDetailAppt} onClose={() => setShowDetailAppt(null)} theme={theme} onEdit={(a) => { setEditingAppt(a); setAForm(a); setShowAppt(true) }} onDelete={async (a) => { await supabase.from('appointments').delete().eq('id', a.id); setAppointments((prev) => prev.filter((x) => x.id !== a.id)); setShowDetailAppt(null) }} />
       <AppointmentForm open={showAppt} onClose={() => setShowAppt(false)} theme={theme} form={aForm} setForm={setAForm} onSave={saveAppt} editing={editingAppt} />
+
+      {/* Do It Form Modal */}
+      {showTodo && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className={`w-full max-w-md rounded-2xl border shadow-2xl p-5 space-y-4 ${bgCard}`}>
+            <div className="flex justify-between items-center">
+              <h3 className="font-black text-sm">{editingTodo ? 'Edit Do It' : 'New Do It'}</h3>
+              <button onClick={()=>setShowTodo(false)} className={`w-8 h-8 rounded-full border flex items-center justify-center ${bgChip}`}>✕</button>
+            </div>
+            <div className="space-y-3">
+              <input value={tForm.title} onChange={e=>setTForm({...tForm, title: e.target.value})} placeholder="What needs doing?*" className={`w-full h-11 rounded-xl border px-4 text-sm font-bold ${bgInput}`} />
+              <textarea value={tForm.description} onChange={e=>setTForm({...tForm, description: e.target.value})} placeholder="Details (optional)" rows={3} className={`w-full rounded-xl border p-3 text-sm ${bgInput}`} />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className={`text-xs font-bold uppercase ${textMuted}`}>Priority</label>
+                  <select value={tForm.priority} onChange={e=>setTForm({...tForm, priority: e.target.value})} className={`w-full h-10 mt-1 rounded-xl border px-3 text-sm ${bgInput}`}>
+                    <option>Low</option><option>Medium</option><option>High</option>
+                  </select>
+                </div>
+                <div>
+                  <label className={`text-xs font-bold uppercase ${textMuted}`}>Status</label>
+                  <select value={tForm.status} onChange={e=>setTForm({...tForm, status: e.target.value})} className={`w-full h-10 mt-1 rounded-xl border px-3 text-sm ${bgInput}`}>
+                    <option>Open</option><option>Done</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className={`text-xs font-bold uppercase ${textMuted}`}>Due Date</label>
+                <input type="date" value={tForm.due_date || ''} onChange={e=>setTForm({...tForm, due_date: e.target.value})} className={`w-full h-10 mt-1 rounded-xl border px-3 text-sm ${bgInput}`} />
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <button onClick={()=>setShowTodo(false)} className={`flex-1 h-11 rounded-xl border text-sm font-bold ${bgChip}`}>Cancel</button>
+              <button onClick={saveTodo} className="flex-1 h-11 rounded-xl bg-gradient-to-r from-blue-600 to-sky-500 text-white text-sm font-bold">Save</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <Toast message={toast} onClose={() => setToast('')} />
     </div>
   )
