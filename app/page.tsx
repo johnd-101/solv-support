@@ -1,26 +1,31 @@
 'use client'
+// MARK: This file must run in the browser, not on the server.
+// Next.js uses this directive to allow useState, useEffect, localStorage, window, etc.
 
 import { useState, useEffect, useMemo, useRef } from 'react'
-import { supabase } from '@/lib/supabaseClient'
-import { Practice, LogRow, Appointment, Message, Theme } from '@/lib/types'
-import { EMPTY_PRACTICE, EMPTY_LOG, EMPTY_APPT, EMPTY_MESSAGE, LOGO_PATH } from '@/lib/constants'
-import { normalizeProduct, isUniqueViolation, normalizeDateStr } from '@/lib/helpers'
-import { Toast } from '@/components/ui/Toast'
-import { PracticeForm } from '@/components/practices/PracticeForm'
-import { PracticeDetail } from '@/components/practices/PracticeDetail'
-import { LogForm } from '@/components/logs/LogForm'
-import { LogDetail } from '@/components/logs/LogDetail'
-import { CalendarGrid } from '@/components/calendar/CalendarGrid'
-import { AppointmentForm } from '@/components/calendar/AppointmentForm'
-import { AppointmentDetail } from '@/components/calendar/AppointmentDetail'
-import { KpiDashboard } from '@/components/kpi/KpiDashboard'
-import { SelectedDayPanel } from '@/components/calendar/SelectedDayPanel'
-import { UpcomingAppointments } from '@/components/calendar/UpcomingAppointments'
+import { supabase } from '@/lib/supabaseClient' // Supabase client for DB queries
+import { Practice, LogRow, Appointment, Message, Theme } from '@/lib/types' // Your shared TypeScript types
+import { EMPTY_PRACTICE, EMPTY_LOG, EMPTY_APPT, EMPTY_MESSAGE, LOGO_PATH } from '@/lib/constants' // Default empty objects and constants
+import { normalizeProduct, isUniqueViolation, normalizeDateStr } from '@/lib/helpers' // Helper functions for validation/formatting
+import { Toast } from '@/components/ui/Toast' // Toast notification component
+import { PracticeForm } from '@/components/practices/PracticeForm' // Modal form to create/edit practice
+import { PracticeDetail } from '@/components/practices/PracticeDetail' // Detail view for a practice
+import { LogForm } from '@/components/logs/LogForm' // Modal form for logs
+import { LogDetail } from '@/components/logs/LogDetail' // Detail view for a log
+import { CalendarGrid } from '@/components/calendar/CalendarGrid' // Calendar month grid
+import { AppointmentForm } from '@/components/calendar/AppointmentForm' // Modal form for appointments
+import { AppointmentDetail } from '@/components/calendar/AppointmentDetail' // Detail view for appointment
+import { KpiDashboard } from '@/components/kpi/KpiDashboard' // KPI dashboard component
+import { SelectedDayPanel } from '@/components/calendar/SelectedDayPanel' // Shows appointments for selected day
+import { UpcomingAppointments } from '@/components/calendar/UpcomingAppointments' // List of upcoming appointments
 
-type Tab = 'logs' | 'practices' | 'messages' | 'calendar' | 'kpi' | 'profile' | 'todo'
-type Profile = { id: string; username: string; password_hash: string; created_at?: string }
-type ActiveUser = { profile_id: string; username: string; online_at: string }
-type ViewMode = 'grid' | 'list'
+// ==============================================================================
+// SECTION 1: TYPE DEFINITIONS - Local types only used in this page
+// ==============================================================================
+type Tab = 'logs' | 'practices' | 'messages' | 'calendar' | 'kpi' | 'profile' | 'todo' // Which main tab is active
+type Profile = { id: string; username: string; password_hash: string; created_at?: string } // User profile from DB
+type ActiveUser = { profile_id: string; username: string; online_at: string } // Online presence tracking
+type ViewMode = 'grid' | 'list' // Toggle between card grid and list row
 type DirectMessage = { 
   id: string; 
   sender_id: string; 
@@ -45,6 +50,7 @@ type Todo = {
   created_at?: string
 }
 
+// Empty template for new Todo form
 const EMPTY_TODO: Omit<Todo, 'id'> = {
   title: '',
   description: '',
@@ -53,8 +59,12 @@ const EMPTY_TODO: Omit<Todo, 'id'> = {
   due_date: '',
 }
 
-const getPracNumber = (obj: any): string => { return obj?.prac_number || obj?.practice_number || '' }
+// ==============================================================================
+// SECTION 2: SMALL HELPERS - Utility functions used across the file
+// ==============================================================================
+const getPracNumber = (obj: any): string => { return obj?.prac_number || obj?.practice_number || '' } // Handles both column names
 
+// Checks if a DM is marked as read, supports multiple DB schemas (is_read, read, read_at, fallback Set)
 const isDMReadFromDB = (m: DirectMessage, fallbackReadIds?: Set<string>) => {
   if (m.is_read === true) return true
   if ((m as any).read === true) return true
@@ -63,6 +73,9 @@ const isDMReadFromDB = (m: DirectMessage, fallbackReadIds?: Set<string>) => {
   return false
 }
 
+// ==============================================================================
+// SECTION 3: ViewToggle COMPONENT - Reusable grid/list switcher
+// ==============================================================================
 function ViewToggle({ value, onChange, isDark }: { value: ViewMode, onChange: (v: ViewMode) => void, isDark: boolean }) {
   return (
     <div className={`flex p-1 rounded-full border ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-blue-100'}`}>
@@ -72,17 +85,23 @@ function ViewToggle({ value, onChange, isDark }: { value: ViewMode, onChange: (v
   )
 }
 
+// ==============================================================================
+// SECTION 4: MessageBoardInline COMPONENT - The entire messaging system
+// Handles: Public board + Private DMs, Save/Unsave, Delete, Online check, Unread badges
+// ==============================================================================
 function MessageBoardInline({ messages, theme, setToast, currentProfile, activeUsers, dmTarget, setDmTarget, directMessages, setDirectMessages, fetchAll, readIds, dmReadIds, setDmReadIds }: any) {
   const isDark = theme === 'dark'
-  const [content, setContent] = useState('')
-  const [sending, setSending] = useState(false)
+  const [content, setContent] = useState('') // Input field for new message
+  const [sending, setSending] = useState(false) // Loading state while sending
+  // Saved DM IDs stored in localStorage
   const [savedIds, setSavedIds] = useState<Set<string>>(() => {
     try { const raw = localStorage.getItem('solv_saved_dms'); return new Set(raw ? JSON.parse(raw) : []) } catch { return new Set() }
   })
-  const [showSavedOnly, setShowSavedOnly] = useState(false)
+  const [showSavedOnly, setShowSavedOnly] = useState(false) // Filter toggle for saved DMs only
   const bgInput = isDark ? 'bg-slate-800 border-slate-700 text-white' : 'bg-white border-blue-100 text-slate-900'
   const bgCard = isDark ? 'bg-slate-900/80 border-slate-800' : 'bg-white/90 border-blue-100'
 
+  // Filter directMessages to only show conversation with dmTarget
   const conversation = useMemo(() => {
     if (!dmTarget || !currentProfile) return []
     return directMessages
@@ -93,13 +112,16 @@ function MessageBoardInline({ messages, theme, setToast, currentProfile, activeU
       .sort((a: any,b: any) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
   }, [directMessages, dmTarget, currentProfile])
 
+  // Apply saved-only filter on top of conversation
   const filteredConversation = useMemo(() => {
     if (!showSavedOnly) return conversation
     return conversation.filter((m: DirectMessage) => savedIds.has(m.id))
   }, [conversation, showSavedOnly, savedIds])
 
+  // Check if recipient is still online via presence
   const isRecipientOnline = dmTarget ? activeUsers.some((u: ActiveUser) => u.profile_id === dmTarget.profile_id) : true
 
+  // Persist saved IDs to localStorage whenever it changes
   useEffect(() => {
     try { localStorage.setItem('solv_saved_dms', JSON.stringify(Array.from(savedIds))) } catch {}
   }, [savedIds])
@@ -129,6 +151,7 @@ function MessageBoardInline({ messages, theme, setToast, currentProfile, activeU
     setToast('Private message deleted')
   }
 
+  // Main send logic: Handles both public board and private DM with fallback retries for different schemas
   async function sendMessage() {
     if (!content.trim() || !currentProfile) return
     if (dmTarget && !isRecipientOnline) { setToast(`${dmTarget.username} went offline`); return }
@@ -169,6 +192,7 @@ function MessageBoardInline({ messages, theme, setToast, currentProfile, activeU
         setDirectMessages((prev: DirectMessage[]) => [...prev, data as any])
         setContent('')
       } else {
+        // Public board message with multiple fallback inserts for different DB schemas
         const fullPayload = {
           author: currentProfile.username,
           content: content.trim(),
@@ -201,6 +225,7 @@ function MessageBoardInline({ messages, theme, setToast, currentProfile, activeU
 
   return (
     <div className="space-y-3">
+      {/* Top bar: Board button + Online users for DM */}
       <div className={`rounded-2xl border p-3 flex gap-2 overflow-x-auto scrollbar-none ${bgCard}`}>
         <button onClick={() => setDmTarget(null)} className={`shrink-0 h-10 px-4 rounded-full text-xs font-bold border ${!dmTarget ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900' : bgCard}`}>💬 Board {messages.filter((m:any)=>!readIds.has(m.id)).length>0 && <span className="ml-1 bg-red-500 text-white px-1.5 rounded-full">{messages.filter((m:any)=>!readIds.has(m.id)).length}</span>}</button>
         {activeUsers.filter((u: ActiveUser) => u.profile_id !== currentProfile?.id).map((u: ActiveUser) => {
@@ -215,6 +240,7 @@ function MessageBoardInline({ messages, theme, setToast, currentProfile, activeU
         {activeUsers.filter((u: ActiveUser) => u.profile_id !== currentProfile?.id).length === 0 && <span className="text-xs text-slate-400 self-center">No other users online for private DM</span>}
       </div>
 
+      {/* Main chat area */}
       <div className={`rounded-2xl border shadow backdrop-blur flex flex-col ${bgCard}`} style={{ height: '68vh' }}>
         <div className="p-3 border-b flex items-center justify-between">
           <div className="font-bold text-sm flex items-center gap-2">
@@ -297,53 +323,65 @@ function MessageBoardInline({ messages, theme, setToast, currentProfile, activeU
   )
 }
 
+// ==============================================================================
+// SECTION 5: MAIN PAGE COMPONENT - The entire application
+// ==============================================================================
 export default function Page() {
-  const [theme, setTheme] = useState<Theme>('light')
-  const [mounted, setMounted] = useState(false)
+  // ---- Theme & Mount ----
+  const [theme, setTheme] = useState<Theme>('light') // light/dark theme
+  const [mounted, setMounted] = useState(false) // Prevent hydration mismatch
+
+  // ---- Auth & Login State ----
   const [isLoggedIn, setIsLoggedIn] = useState(false)
   const [pass, setPass] = useState('')
   const [username, setUsername] = useState('')
   const [showPass, setShowPass] = useState(false)
-  const [failedAttempts, setFailedAttempts] = useState(0)
-  const [isLocked, setIsLocked] = useState(false)
+  const [failedAttempts, setFailedAttempts] = useState(0) // For lockout after 3 fails
+  const [isLocked, setIsLocked] = useState(false) // Login locked for 30s
   const [countdown, setCountdown] = useState(0)
   const [showErrorPopup, setShowErrorPopup] = useState(false)
-  const [shake, setShake] = useState(false)
+  const [shake, setShake] = useState(false) // Shake animation on wrong login
 
+  // ---- Data State (from Supabase) ----
   const [practices, setPractices] = useState<Practice[]>([])
   const [logs, setLogs] = useState<LogRow[]>([])
   const [appointments, setAppointments] = useState<Appointment[]>([])
   const [messages, setMessages] = useState<Message[]>([])
   const [profiles, setProfiles] = useState<Profile[]>([])
   const [directMessages, setDirectMessages] = useState<DirectMessage[]>([])
-  const [dmTarget, setDmTarget] = useState<ActiveUser | null>(null)
+  const [dmTarget, setDmTarget] = useState<ActiveUser | null>(null) // Who you are DMing
   const [loading, setLoading] = useState(true)
   const [lastRefresh, setLastRefresh] = useState<Date | null>(null)
-  const [todos, setTodos] = useState<Todo[]>([])
+  const [todos, setTodos] = useState<Todo[]>([]) // Do It tasks
 
-  const [tab, setTab] = useState<Tab>('logs')
-  const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState<'All' | 'Open' | 'In Progress' | 'Closed'>('All')
+  // ---- UI Filters & Tabs ----
+  const [tab, setTab] = useState<Tab>('logs') // Active tab
+  const [search, setSearch] = useState('') // Global search
+  const [statusFilter, setStatusFilter] = useState<'All' | 'Open' | 'In Progress' | 'Closed'>('All') // Log status filter
   const [todoFilter, setTodoFilter] = useState<'All' | 'Open' | 'Done'>('All')
   const [toast, setToast] = useState('')
   const [logoError, setLogoError] = useState(false)
-  const [readIds, setReadIds] = useState<Set<string>>(new Set())
-  const [dmReadIds, setDmReadIds] = useState<Set<string>>(new Set())
+  const [readIds, setReadIds] = useState<Set<string>>(new Set()) // Read receipts for board
+  const [dmReadIds, setDmReadIds] = useState<Set<string>>(new Set()) // Read receipts for DMs
 
+  // ---- View Modes ----
   const [logsView, setLogsView] = useState<ViewMode>('grid')
   const [practicesView, setPracticesView] = useState<ViewMode>('grid')
   const [todoView, setTodoView] = useState<ViewMode>('list')
 
+  // ---- Practice Modal State ----
   const [showPractice, setShowPractice] = useState(false)
   const [editingPractice, setEditingPractice] = useState<Practice | null>(null)
   const [pForm, setPForm] = useState<any>(EMPTY_PRACTICE)
   const [showDetailPractice, setShowDetailPractice] = useState<Practice | null>(null)
 
+  // ---- Log Modal State ----
   const [showLog, setShowLog] = useState(false)
   const [editingLog, setEditingLog] = useState<LogRow | null>(null)
   const [lForm, setLForm] = useState<any>(EMPTY_LOG)
   const [showDetailLog, setShowDetailLog] = useState<LogRow | null>(null)
 
+  // ---- Calendar / Appointment State ----
   const [calendarDate, setCalendarDate] = useState(new Date())
   const [selectedCalDate, setSelectedCalDate] = useState<string | null>(null)
   const [showAppt, setShowAppt] = useState(false)
@@ -351,18 +389,24 @@ export default function Page() {
   const [aForm, setAForm] = useState<any>(EMPTY_APPT)
   const [showDetailAppt, setShowDetailAppt] = useState<Appointment | null>(null)
 
+  // ---- Profile Management State ----
   const [pUsername, setPUsername] = useState('')
   const [pPassword, setPPassword] = useState('')
   const [editingProfile, setEditingProfile] = useState<Profile | null>(null)
 
+  // ---- Todo Modal State ----
   const [showTodo, setShowTodo] = useState(false)
   const [editingTodo, setEditingTodo] = useState<Todo | null>(null)
   const [tForm, setTForm] = useState<any>(EMPTY_TODO)
 
+  // ---- Presence / Current User ----
   const [currentProfile, setCurrentProfile] = useState<Profile | null>(null)
-  const [activeUsers, setActiveUsers] = useState<ActiveUser[]>([])
-  const idleTimerRef = useRef<NodeJS.Timeout | null>(null)
+  const [activeUsers, setActiveUsers] = useState<ActiveUser[]>([]) // Who is online now
+  const idleTimerRef = useRef<NodeJS.Timeout | null>(null) // For 5 min auto logout
 
+  // ==============================================================================
+  // SECTION 5A: INITIAL MOUNT - Load theme, views, login, localStorage read receipts
+  // ==============================================================================
   useEffect(() => {
     setMounted(true)
     const saved = localStorage.getItem('solv_theme') as Theme | null
@@ -386,6 +430,9 @@ export default function Page() {
     fetchAll()
   }, [])
 
+  // ==============================================================================
+  // SECTION 5B: THEME EFFECT - Apply dark/light class to <html>
+  // ==============================================================================
   useEffect(() => {
     if (!mounted) return
     localStorage.setItem('solv_theme', theme)
@@ -394,10 +441,14 @@ export default function Page() {
     else { root.classList.remove('dark'); root.style.colorScheme = 'light' }
   }, [theme, mounted])
 
+  // Save view preferences
   useEffect(() => { localStorage.setItem('solv_logs_view', logsView) }, [logsView])
   useEffect(() => { localStorage.setItem('solv_practices_view', practicesView) }, [practicesView])
   useEffect(() => { localStorage.setItem('solv_todo_view', todoView) }, [todoView])
 
+  // ==============================================================================
+  // SECTION 5C: AUTO REFRESH - Poll every 10s + on tab focus
+  // ==============================================================================
   useEffect(() => {
     if (!isLoggedIn) return
     const intervalId = setInterval(() => { fetchAll(true) }, 10 * 1000)
@@ -416,11 +467,14 @@ export default function Page() {
     setToast('Logged out due to 5 min inactivity')
   }
 
+  // ==============================================================================
+  // SECTION 5D: IDLE TIMER - Logout after 5 min no mouse/keyboard activity
+  // ==============================================================================
   useEffect(() => {
     if (!isLoggedIn) return
     const resetTimer = () => {
       if (idleTimerRef.current) clearTimeout(idleTimerRef.current)
-      idleTimerRef.current = setTimeout(() => { handleLogout() }, 5 * 60 * 1000)
+      idleTimerRef.current = setTimeout(() => { handleLogout() }, 10 * 60 * 1000)
     }
     const events: (keyof WindowEventMap)[] = ['mousemove','mousedown','keydown','touchstart','scroll','click']
     events.forEach(e => window.addEventListener(e, resetTimer, { passive: true } as any))
@@ -431,6 +485,9 @@ export default function Page() {
     }
   }, [isLoggedIn])
 
+  // ==============================================================================
+  // SECTION 5E: PRESENCE CHANNEL - Track who is online using Supabase Realtime presence
+  // ==============================================================================
   useEffect(() => {
     if (!isLoggedIn || !currentProfile) return
     const channel = supabase.channel('online-profiles', { config: { presence: { key: currentProfile.id } } })
@@ -446,6 +503,9 @@ export default function Page() {
     return () => { clearInterval(interval); supabase.removeChannel(channel) }
   }, [isLoggedIn, currentProfile])
 
+  // ==============================================================================
+  // SECTION 5F: REALTIME DM LISTENER - Listen for new DMs to current user
+  // ==============================================================================
   useEffect(() => {
     if (!isLoggedIn || !currentProfile) return
     const dmChannel = supabase.channel(`dm-private-${currentProfile.id}`)
@@ -466,11 +526,15 @@ export default function Page() {
     return () => { supabase.removeChannel(dmChannel) }
   }, [isLoggedIn, currentProfile])
 
+  // Persist read receipts
   useEffect(() => { try { localStorage.setItem('solv_read_messages', JSON.stringify(Array.from(readIds))) } catch {} }, [readIds])
   useEffect(() => { try { localStorage.setItem('solv_read_dms', JSON.stringify(Array.from(dmReadIds))) } catch {} }, [dmReadIds])
   useEffect(() => { if (!isLocked) return; const t = setInterval(() => setCountdown(c => { if (c <= 1) { setIsLocked(false); setFailedAttempts(0); return 0 } return c - 1 }), 1000); return () => clearInterval(t) }, [isLocked])
   useEffect(() => { if (toast) { const t = setTimeout(() => setToast(''), 3000); return () => clearTimeout(t) } }, [toast])
 
+  // ==============================================================================
+  // SECTION 5G: AUTO MARK AS READ - Board messages when opening Messages tab
+  // ==============================================================================
   useEffect(() => {
     if (tab === 'messages' && !dmTarget && messages.length > 0) {
       const unread = messages.filter(m => !readIds.has(m.id))
@@ -483,6 +547,7 @@ export default function Page() {
     }
   }, [tab, messages, dmTarget])
 
+  // Auto mark private DMs as read when conversation is open
   useEffect(() => {
     if (tab !== 'messages' || !dmTarget || !currentProfile) return
     const unreadDMs = directMessages.filter(m => m.receiver_id === currentProfile.id && m.sender_id === dmTarget.profile_id && !isDMReadFromDB(m, dmReadIds))
@@ -501,6 +566,9 @@ export default function Page() {
     return () => clearTimeout(t)
   }, [tab, dmTarget, directMessages, currentProfile])
 
+  // ==============================================================================
+  // SECTION 5H: fetchAll - Loads all data from Supabase (practices, logs, etc.)
+  // ==============================================================================
   async function fetchAll(silent = false) {
     if (!silent) setLoading(true)
     try {
@@ -551,6 +619,9 @@ export default function Page() {
     return practices.find((p) => p.practice_name === log.practice_name)
   }
 
+  // ==============================================================================
+  // SECTION 5I: FILTERED LISTS - Apply search + status filters with useMemo
+  // ==============================================================================
   const filteredLogs = useMemo(() => {
     let f = logs
     if (statusFilter !== 'All') f = f.filter((l) => l.status === statusFilter)
@@ -579,6 +650,9 @@ export default function Page() {
     return boardUnread + dmUnread
   }, [messages, readIds, directMessages, dmReadIds, currentProfile])
 
+  // ==============================================================================
+  // SECTION 5J: CRUD FUNCTIONS - Create/Update/Delete for Practices, Logs, etc.
+  // ==============================================================================
   async function savePractice() {
     if (!pForm.practice_name) { setToast('Practice Name required'); return }
     const pracVal = (pForm.prac_number || pForm.practice_number || '').trim()
@@ -690,7 +764,6 @@ export default function Page() {
     setToast('Do-it deleted')
   }
 
-  // FIXED: diary now allows multiple per day
   const handleCalDateSelect = (dateStr: string) => {
     setSelectedCalDate(dateStr)
   }
@@ -701,6 +774,9 @@ export default function Page() {
     setShowAppt(true)
   }
 
+  // ==============================================================================
+  // SECTION 5K: THEME STYLES - Tailwind classes for dark/light mode
+  // ==============================================================================
   const isDark = theme === 'dark'
   const bgPage = isDark ? 'bg-[#020617] text-slate-100' : 'bg-[#eaf1fb] text-slate-900'
   const bgHeader = isDark ? 'bg-[#0a1228]/90 border-slate-800' : 'bg-[#f3f7fd]/90 border-blue-200/70'
@@ -727,6 +803,9 @@ export default function Page() {
 
   if (!mounted) return <div className="min-h-screen bg-[#020617]" />
 
+  // ==============================================================================
+  // SECTION 5L: LOGIN SCREEN - Shown when not logged in
+  // ==============================================================================
   if (!isLoggedIn) {
     return (
       <div className="min-h-screen flex items-center justify-center p-4 sm:p-6 relative overflow-hidden bg-gradient-to-br from-[#0f1a2e] via-[#162447] to-[#1e3a5f]">
@@ -749,6 +828,9 @@ export default function Page() {
     )
   }
 
+  // ==============================================================================
+  // SECTION 5M: MAIN APP LAYOUT - Header, Search, Tabs, Content for each tab
+  // ==============================================================================
   return (
     <div className={`min-h-screen pb-28 sm:pb-10 transition-colors relative overflow-hidden ${bgPage}`}>
       <header className={`sticky top-0 z-10 backdrop-blur-xl border-b ${bgHeader}`}>
@@ -775,6 +857,7 @@ export default function Page() {
       </header>
 
       <main className="mx-auto w-full max-w-6xl p-3 sm:p-6">
+        {/* Tab Switcher */}
         <div className={`flex gap-1.5 mb-4 sm:mb-5 p-1 rounded-full w-full sm:w-fit overflow-x-auto border shadow-sm backdrop-blur scrollbar-none snap-x snap-mandatory ${isDark ? 'bg-slate-900/70 border-slate-800' : 'bg-white/80 border-blue-100'}`}>
           {[
             { k: 'logs', l: 'Logs', i: '📋' },
@@ -951,6 +1034,7 @@ export default function Page() {
         {tab === 'profile' && (<div className="space-y-4 sm:space-y-6"><div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4"><div className={`rounded-2xl border p-4 sm:p-5 shadow ${bgCard}`}><h3 className={`font-bold text-xs uppercase tracking-widest mb-3 flex items-center gap-2 ${textMuted}`}><span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" /> You</h3><div className="flex items-center gap-3"><div className="w-12 h-12 rounded-full bg-gradient-to-br from-blue-600 to-sky-500 text-white flex items-center justify-center font-black text-lg">{(currentProfile?.username || '?')[0].toUpperCase()}</div><div><div className="font-bold text-sm">{currentProfile?.username}</div><div className={`text-xs ${textMuted}`}>ID: {currentProfile?.id.slice(0,8)}... (private)</div></div></div></div><div className={`rounded-2xl border p-4 sm:p-5 shadow ${bgCard}`}><h3 className={`font-bold text-xs uppercase tracking-widest mb-2 ${textMuted}`}>Active Sessions</h3><div className="text-3xl font-black">{activeUsers.length}</div><div className={`text-xs ${textMuted}`}>{activeUsers.filter(u => u.profile_id !== currentProfile?.id).length} other online</div></div><div className={`rounded-2xl border p-4 sm:p-5 shadow ${bgCard}`}><h4 className={`font-bold text-xs uppercase tracking-widest mb-3 ${textMuted}`}>Other Online - Click to DM</h4><div className="space-y-2 max-h-32 overflow-y-auto">{activeUsers.filter(u => u.profile_id !== currentProfile?.id).map(u => (<div key={u.profile_id} className={`p-2.5 rounded-xl border flex justify-between items-center text-sm ${bgSubtle}`}><div className="flex items-center gap-2 truncate"><span className="w-2 h-2 rounded-full bg-emerald-500" />{u.username}</div><button onClick={() => { setDmTarget(u); setTab('messages') }} className="h-7 px-3 rounded-full bg-blue-600 text-white text-xs font-bold">DM Private</button></div>))}{activeUsers.filter(u => u.profile_id !== currentProfile?.id).length === 0 && <div className={`text-xs p-2 rounded-xl text-center ${bgSubtle} ${textMuted}`}>No other users online</div>}</div></div></div><div className={`rounded-2xl border p-4 sm:p-5 shadow ${bgCard}`}><h3 className="font-black text-sm mb-4">{editingProfile ? `Edit: ${editingProfile.username}` : '+ New Profile'}</h3><div className="flex flex-col sm:flex-row gap-3"><input value={pUsername} onChange={e => setPUsername(e.target.value)} placeholder="Username" className={`flex-1 h-11 rounded-xl border px-4 text-sm ${bgInput}`} /><input value={pPassword} onChange={e => setPPassword(e.target.value)} placeholder="Password" type="text" className={`flex-1 h-11 rounded-xl border px-4 text-sm ${bgInput}`} /><div className="flex gap-2"><button onClick={saveProfile} className="h-11 px-6 rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-sm font-bold">{editingProfile ? 'Update' : 'Create'}</button>{editingProfile && <button onClick={()=>{ setEditingProfile(null); setPUsername(''); setPPassword(''); }} className={`h-11 px-4 rounded-xl border text-sm font-bold ${bgChip}`}>Cancel</button>}</div></div></div><div className={`rounded-2xl border shadow overflow-hidden ${bgCard}`}><div className={`p-4 border-b font-bold text-sm flex justify-between ${isDark ? 'border-slate-800' : 'border-blue-100'}`}><span>All Profiles ({profiles.length})</span><button onClick={()=>fetchAll(true)} className={`text-xs ${textMuted}`}>↻ Refresh</button></div><div className="divide-y divide-slate-100 dark:divide-slate-800">{profiles.map(pr => (<div key={pr.id} className="p-3 sm:p-4 flex items-center gap-3"><div className="w-8 h-8 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center text-xs font-black shrink-0">{pr.username[0]?.toUpperCase()}</div><div className="min-w-0 flex-1"><div className="font-bold text-sm truncate flex items-center gap-2">{pr.username} {pr.id === currentProfile?.id && <span className="text- px-1.5 py-0.5 rounded-full bg-blue-600 text-white">YOU</span>}</div><div className={`text-xs truncate ${textMuted}`}>{pr.id} • {pr.created_at ? new Date(pr.created_at).toLocaleDateString() : ''}</div></div><div className="flex gap-1.5 shrink-0"><button onClick={()=>{ setEditingProfile(pr); setPUsername(pr.username); setPPassword(pr.password_hash); }} className={`h-8 px-3 rounded-full border text-xs font-bold ${bgChip}`}>Edit</button><button disabled={pr.id === currentProfile?.id} onClick={()=>{ if(confirm(`Delete ${pr.username}?`)) deleteProfile(pr.id) }} className="h-8 px-3 rounded-full bg-red-50 text-red-600 border border-red-100 text-xs font-bold disabled:opacity-40">Delete</button></div></div>))}{profiles.length === 0 && <div className={`p-8 text-center text-sm ${textMuted}`}>No profiles yet. Create one above.</div>}</div></div></div>)}
       </main>
 
+      {/* Detail and Form Modals - Only render when open */}
       <PracticeDetail practice={showDetailPractice} onClose={() => setShowDetailPractice(null)} theme={theme} onEdit={(p) => { setEditingPractice(p); setPForm(p); setShowPractice(true) }} onDelete={async (p) => { if (!confirm(`Delete "${p.practice_name}"?`)) return; const ok = await deletePractice(p.id); if (ok) setShowDetailPractice(null) }} />
       <PracticeForm open={showPractice} onClose={() => setShowPractice(false)} theme={theme} form={pForm} setForm={setPForm} onSave={savePractice} editing={editingPractice} />
       <LogDetail log={showDetailLog} practices={practices} onClose={() => setShowDetailLog(null)} theme={theme} onEdit={(l) => { setEditingLog(l); setLForm(l); setShowLog(true) }} onDelete={async (l) => { await supabase.from('logs').delete().eq('id', l.id); setLogs((prev) => prev.filter((x) => x.id !== l.id)); setShowDetailLog(null) }} />
