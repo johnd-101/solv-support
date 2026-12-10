@@ -10,7 +10,6 @@ import { normalizeProduct, isUniqueViolation, normalizeDateStr } from '@/lib/hel
 import { Toast } from '@/components/ui/Toast' // Toast notification component
 import { PracticeForm } from '@/components/practices/PracticeForm' // Modal form to create/edit practice
 import { PracticeDetail } from '@/components/practices/PracticeDetail' // Detail view for a practice
-import { LogForm } from '@/components/logs/LogForm' // Modal form for logs
 import { LogDetail } from '@/components/logs/LogDetail' // Detail view for a log
 import { CalendarGrid } from '@/components/calendar/CalendarGrid' // Calendar month grid
 import { AppointmentForm } from '@/components/calendar/AppointmentForm' // Modal form for appointments
@@ -81,6 +80,201 @@ function ViewToggle({ value, onChange, isDark }: { value: ViewMode, onChange: (v
     <div className={`flex p-1 rounded-full border ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-blue-100'}`}>
       <button onClick={() => onChange('list')} className={`h-9 px-3.5 rounded-full text-xs font-bold flex items-center gap-1.5 ${value === 'list' ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow' : isDark ? 'text-slate-400' : 'text-slate-500'}`}>☰ List</button>
       <button onClick={() => onChange('grid')} className={`h-9 px-3.5 rounded-full text-xs font-bold flex items-center gap-1.5 ${value === 'grid' ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow' : isDark ? 'text-slate-400' : 'text-slate-500'}`}>▦ Cards</button>
+    </div>
+  )
+}
+
+// ==============================================================================
+// SECTION 3B: LogForm COMPONENT - UPDATED WITH SEARCHABLE PRACTICE PICKER
+// This replaces the old dropdown-only version. Everything else stays same.
+// ==============================================================================
+function LogForm({ open, onClose, theme, form, setForm, onSave, editing, practices, onPracticeSelect }: any) {
+  const isDark = theme === 'dark'
+  const [practiceSearch, setPracticeSearch] = useState('')
+  const [showResults, setShowResults] = useState(false)
+  const wrapperRef = useRef<HTMLDivElement>(null)
+
+  const bgCard = isDark ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-blue-100 text-slate-900'
+  const bgInput = isDark ? 'bg-slate-800 border-slate-700 text-white placeholder:text-slate-400' : 'bg-white border-blue-100 text-slate-900 placeholder:text-slate-400'
+  const bgSubtle = isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-200'
+  const textMuted = isDark ? 'text-slate-400' : 'text-slate-500'
+
+  const selectedPractice = useMemo(() => {
+    if (!form.practice_id) return null
+    return practices.find((p: Practice) => p.id === form.practice_id) || null
+  }, [form.practice_id, practices])
+
+  const filteredPractices = useMemo(() => {
+    if (!practiceSearch.trim()) return practices.slice(0, 50)
+    const q = practiceSearch.toLowerCase()
+    return practices.filter((p: Practice) => {
+      const hay = `${p.practice_name} ${getPracNumber(p)} ${p.contact_person || ''} ${p.phone || (p as any).mobile || ''} ${p.email || ''} ${p.product || ''}`.toLowerCase()
+      return hay.includes(q)
+    }).slice(0, 100)
+  }, [practices, practiceSearch])
+
+  useEffect(() => {
+    if (open) {
+      if (selectedPractice && !showResults) {
+        setPracticeSearch(selectedPractice.practice_name)
+      } else if (!form.practice_id && !showResults) {
+        // keep search as is when creating new
+      }
+    }
+  }, [open])
+
+  useEffect(() => {
+    function handleClickOutside(e: MouseEvent) {
+      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
+        setShowResults(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    return () => document.removeEventListener('mousedown', handleClickOutside)
+  }, [])
+
+  if (!open) return null
+
+  function handleSelectPractice(p: Practice) {
+    setPracticeSearch(p.practice_name)
+    setShowResults(false)
+    onPracticeSelect(p.id)
+  }
+
+  function handleClearPractice() {
+    setPracticeSearch('')
+    setShowResults(false)
+    onPracticeSelect('')
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className={`w-full max-w-lg rounded-2xl border shadow-2xl p-5 space-y-4 max-h-[90vh] overflow-y-auto ${bgCard}`}>
+        <div className="flex justify-between items-center">
+          <h3 className="font-black text-sm">{editing ? 'Edit Log / Call' : 'New Log / Call'}</h3>
+          <button onClick={onClose} className={`w-8 h-8 rounded-full border flex items-center justify-center ${bgSubtle}`}>✕</button>
+        </div>
+
+        <div className="space-y-3">
+          {/* ===== UPDATED: SEARCHABLE PRACTICE PICKER ===== */}
+          <div ref={wrapperRef} className="relative">
+            <label className={`text-xs font-bold uppercase tracking-widest ${textMuted}`}>Practice * — Search name / prac no / contact</label>
+            <div className="flex gap-2 mt-1">
+              <div className="relative flex-1">
+                <input
+                  value={practiceSearch}
+                  onChange={e => {
+                    setPracticeSearch(e.target.value)
+                    setShowResults(true)
+                    if (!e.target.value.trim() && form.practice_id) {
+                      onPracticeSelect('')
+                    }
+                  }}
+                  onFocus={() => setShowResults(true)}
+                  placeholder="Type to search practice..."
+                  className={`w-full h-11 rounded-xl border px-4 pr-10 text-sm font-bold ${bgInput} ${selectedPractice ? 'ring-1 ring-blue-300' : ''}`}
+                />
+                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none">🔍</span>
+              </div>
+              {form.practice_id && (
+                <button onClick={handleClearPractice} className={`h-11 px-3 rounded-xl border text-xs font-bold ${bgSubtle}`}>Clear</button>
+              )}
+            </div>
+
+            {selectedPractice && (
+              <div className={`mt-2 flex items-center gap-2 text-xs px-3 py-2 rounded-xl border ${isDark ? 'bg-blue-950/40 border-blue-800 text-blue-200' : 'bg-blue-50 border-blue-200 text-blue-700'}`}>
+                <span className="w-6 h-6 rounded-full bg-blue-600 text-white flex items-center justify-center font-black text-xs">{selectedPractice.practice_name[0]?.toUpperCase()}</span>
+                <span className="font-bold truncate">{selectedPractice.practice_name}</span>
+                <span className="font-mono opacity-70">{getPracNumber(selectedPractice)}</span>
+                <span className="ml-auto text-xs">✓ Selected</span>
+              </div>
+            )}
+
+            {showResults && (
+              <div className={`absolute z-20 mt-2 w-full rounded-xl border shadow-xl max-h-64 overflow-y-auto ${isDark ? 'bg-slate-900 border-slate-700' : 'bg-white border-blue-100'}`}>
+                {filteredPractices.length === 0 ? (
+                  <div className={`p-4 text-center text-sm ${textMuted}`}>No practices match "{practiceSearch}"</div>
+                ) : (
+                  filteredPractices.map((p: Practice) => (
+                    <button
+                      key={p.id}
+                      onClick={() => handleSelectPractice(p)}
+                      className={`w-full text-left px-4 py-3 hover:bg-blue-50 dark:hover:bg-slate-800 flex items-center gap-3 border-b last:border-b-0 ${isDark ? 'border-slate-800' : 'border-slate-100'} ${form.practice_id === p.id ? (isDark ? 'bg-blue-950/50' : 'bg-blue-50') : ''}`}
+                    >
+                      <div className="w-8 h-8 rounded-full bg-gradient-to-br from-blue-600 to-sky-500 text-white flex items-center justify-center font-black text-xs shrink-0">{p.practice_name[0]?.toUpperCase()}</div>
+                      <div className="min-w-0 flex-1">
+                        <div className="font-bold text-sm truncate">{p.practice_name}</div>
+                        <div className={`text-xs truncate ${textMuted}`}>{getPracNumber(p) ? `${getPracNumber(p)} • ` : ''}{p.contact_person || ''} {p.phone || (p as any).mobile ? `• ${p.phone || (p as any).mobile}` : ''}</div>
+                      </div>
+                      {form.practice_id === p.id && <span className="text-blue-600 font-bold text-xs">✓</span>}
+                    </button>
+                  ))
+                )}
+                {practices.length > 50 && !practiceSearch && (
+                  <div className={`p-2 text-center text-xs ${textMuted}`}>Showing first 50 of {practices.length} — type to search more</div>
+                )}
+              </div>
+            )}
+
+            <details className="mt-2">
+              <summary className={`text-xs cursor-pointer ${textMuted} hover:underline`}>Or pick from full dropdown list</summary>
+              <select
+                value={form.practice_id || ''}
+                onChange={e => {
+                  onPracticeSelect(e.target.value)
+                  const sel = practices.find((x: Practice) => x.id === e.target.value)
+                  if (sel) setPracticeSearch(sel.practice_name)
+                }}
+                className={`w-full h-11 mt-2 rounded-xl border px-4 text-sm ${bgInput}`}
+              >
+                <option value="">Select Practice</option>
+                {practices.map((p: Practice) => (
+                  <option key={p.id} value={p.id}>{p.practice_name} {getPracNumber(p) ? `(${getPracNumber(p)})` : ''}</option>
+                ))}
+              </select>
+            </details>
+          </div>
+          {/* ===== END SEARCH PICKER ===== */}
+
+          <div>
+            <label className={`text-xs font-bold uppercase ${textMuted}`}>Issue *</label>
+            <textarea value={form.issue || ''} onChange={e => setForm({ ...form, issue: e.target.value })} placeholder="What was the issue?" rows={3} className={`w-full rounded-xl border p-3 mt-1 text-sm ${bgInput}`} />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className={`text-xs font-bold uppercase ${textMuted}`}>Product</label>
+              <input value={form.product || ''} onChange={e => setForm({ ...form, product: e.target.value })} className={`w-full h-10 mt-1 rounded-xl border px-3 text-sm ${bgInput}`} />
+            </div>
+            <div>
+              <label className={`text-xs font-bold uppercase ${textMuted}`}>Status</label>
+              <select value={form.status || 'Open'} onChange={e => setForm({ ...form, status: e.target.value })} className={`w-full h-10 mt-1 rounded-xl border px-3 text-sm ${bgInput}`}>
+                <option>Open</option><option>In Progress</option><option>Closed</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className={`text-xs font-bold uppercase ${textMuted}`}>Solution</label>
+            <textarea value={form.solution || ''} onChange={e => setForm({ ...form, solution: e.target.value })} rows={2} className={`w-full rounded-xl border p-3 mt-1 text-sm ${bgInput}`} />
+          </div>
+
+          <div>
+            <label className={`text-xs font-bold uppercase ${textMuted}`}>Notes</label>
+            <textarea value={form.notes || ''} onChange={e => setForm({ ...form, notes: e.target.value })} rows={2} className={`w-full rounded-xl border p-3 mt-1 text-sm ${bgInput}`} />
+          </div>
+
+          <div className={`grid grid-cols-2 gap-3 p-3 rounded-xl border ${bgSubtle}`}>
+            <div><div className={`text-xs ${textMuted}`}>Prac Number</div><div className="text-sm font-mono font-bold">{form.prac_number || form.practice_number || '—'}</div></div>
+            <div><div className={`text-xs ${textMuted}`}>Contact</div><div className="text-sm font-bold truncate">{form.contact_person || '—'}</div></div>
+          </div>
+        </div>
+
+        <div className="flex gap-2 pt-2">
+          <button onClick={onClose} className={`flex-1 h-11 rounded-xl border text-sm font-bold ${bgSubtle}`}>Cancel</button>
+          <button onClick={onSave} className="flex-1 h-11 rounded-xl bg-gradient-to-r from-blue-600 to-sky-500 text-white text-sm font-bold">Save Log</button>
+        </div>
+      </div>
     </div>
   )
 }
@@ -1038,6 +1232,7 @@ export default function Page() {
       <PracticeDetail practice={showDetailPractice} onClose={() => setShowDetailPractice(null)} theme={theme} onEdit={(p) => { setEditingPractice(p); setPForm(p); setShowPractice(true) }} onDelete={async (p) => { if (!confirm(`Delete "${p.practice_name}"?`)) return; const ok = await deletePractice(p.id); if (ok) setShowDetailPractice(null) }} />
       <PracticeForm open={showPractice} onClose={() => setShowPractice(false)} theme={theme} form={pForm} setForm={setPForm} onSave={savePractice} editing={editingPractice} />
       <LogDetail log={showDetailLog} practices={practices} onClose={() => setShowDetailLog(null)} theme={theme} onEdit={(l) => { setEditingLog(l); setLForm(l); setShowLog(true) }} onDelete={async (l) => { await supabase.from('logs').delete().eq('id', l.id); setLogs((prev) => prev.filter((x) => x.id !== l.id)); setShowDetailLog(null) }} />
+      {/* UPDATED LOG FORM WITH SEARCH */}
       <LogForm open={showLog} onClose={() => setShowLog(false)} theme={theme} form={lForm} setForm={setLForm} onSave={saveLog} editing={editingLog} practices={practices} onPracticeSelect={handlePracticeSelectForLog} />
       <AppointmentDetail appointment={showDetailAppt} onClose={() => setShowDetailAppt(null)} theme={theme} onEdit={(a) => { setEditingAppt(a); setAForm(a); setShowAppt(true) }} onDelete={async (a) => { await supabase.from('appointments').delete().eq('id', a.id); setAppointments((prev) => prev.filter((x) => x.id !== a.id)); setShowDetailAppt(null) }} />
       <AppointmentForm open={showAppt} onClose={() => setShowAppt(false)} theme={theme} form={aForm} setForm={setAForm} onSave={saveAppt} editing={editingAppt} />
